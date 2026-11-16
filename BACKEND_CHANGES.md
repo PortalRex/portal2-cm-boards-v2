@@ -660,6 +660,14 @@ and no run ranks lower than there. Singleplayer runs keep the old board's ranks.
 in was re-ranked the same way, once, with `db/dbscript/rerank_coop_runs.sql` (a dry run unless `-v apply=1`; about two
 minutes on the Oct 22 dump: 86,464 of 90,468 co-op runs re-ranked, no world record changed).
 
+**A co-op run isn't ahead of itself (2026-11-15).** A run's ranks counted its partner's half as a run ahead of it:
+the halves come in one at a time, so the half saved second got a `pre_rank` one place too low (Smily Dog & savvydruid's
+Rat Maze 15.66 showed 15 -> 13 for one of them, 14 -> 13 for the other), and the re-rank script did it to both halves
+of every paired run. `rank_at` now takes the run (`SameRun`: the partner and the run's time) and leaves the partner's
+half of it out, in submissions and the sync; the script leaves out the run's own entries. Rerunning the script repairs
+the history: on the Oct 22 dump after the first pass, 25,113 `pre_rank`s go up a place and 5 `post_rank`s (halves
+saved a hundredth apart), with no world record changed.
+
 With `SYNC.OLD_BOARDS_MINUTES` (off unless set; e.g. 15), the schedule also makes a quick pull every so many minutes
 in between the hours. A quick pull does everything above but delete old copies of demo files and read the pending
 runs the old board has cleared, which only the full pulls at `SYNC.OLD_BOARDS_HOURS` and the staff endpoint do. One quick pull costs the old board one changelog request per board (about a second for board.portal2.sr)

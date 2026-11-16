@@ -1135,6 +1135,58 @@ async fn test_db_changelog_before_pages_join_up() {
     assert!(ChangelogPage::get_changelog_page(&pool, page(10, Some(i64::MAX))).await.unwrap().is_empty());
 }
 
+/// A co-op run's ranks don't count its partner's half as a run ahead of it: the halves are saved
+/// one at a time, so the partner's may already be there when the player's is ranked.
+#[actix_web::test]
+async fn test_db_coop_rank_skips_the_partners_half_of_the_run() {
+    use crate::controllers::submissions::{rank_at, SameRun};
+    let (_, pool) = get_config().await.unwrap();
+    let cleanup = || async {
+        sqlx::query("DELETE FROM changelog WHERE note = 'test-rank'").execute(&pool).await.unwrap();
+        sqlx::query("DELETE FROM users WHERE profile_number LIKE 'test-rank-%'").execute(&pool).await.unwrap();
+    };
+    cleanup().await;
+    for id in ["test-rank-me", "test-rank-partner", "test-rank-other"] {
+        sqlx::query("INSERT INTO users (profile_number, steam_name) VALUES ($1, $1)").bind(id).execute(&pool).await.unwrap();
+    }
+    let (map, cat): (String, i32) = sqlx::query_as(
+        "SELECT m.steam_id, m.default_cat_id FROM maps AS m JOIN chapters AS c ON c.id = m.chapter_id WHERE c.game_id = 1 AND c.is_multiplayer AND m.default_cat_id IS NOT NULL AND m.source_map IS NULL ORDER BY m.id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // (The last co-op map: the other co-op tests add runs to the first one while this runs.)
+    // A time on the map far below anyone's, so only our runs are ahead of it.
+    let slowest: i32 = sqlx::query_scalar("SELECT COALESCE(MAX(score), 0) FROM changelog WHERE map_id = $1").bind(&map).fetch_one(&pool).await.unwrap();
+    let (other, partner_new, my_old) = (slowest + 1000, slowest + 2000, slowest + 3000);
+    let run = |who: &'static str, score: i32| {
+        let (pool, map) = (pool.clone(), map.clone());
+        async move {
+            sqlx::query("INSERT INTO changelog (timestamp, profile_number, score, map_id, banned, submission, category_id, verified, note) VALUES (now(), $1, $2, $3, false, 1, $4, true, 'test-rank')")
+                .bind(who).bind(score).bind(&map).bind(cat).execute(&pool).await.unwrap();
+        }
+    };
+    run("test-rank-other", other).await;
+    // The partner's half of the new run is already saved; the player's best before it is `my_old`.
+    run("test-rank-partner", partner_new).await;
+    let same = SameRun { partner: "test-rank-partner", score: partner_new };
+    let rank = |score: i32, same: Option<SameRun<'static>>| {
+        let (pool, map) = (pool.clone(), map.clone());
+        async move { rank_at(&pool, &map, cat, "test-rank-me", score, None, same).await.unwrap() }
+    };
+    let below = rank(slowest + 1, None).await;
+    // Before the run, only `other` was ahead of the player's best; the partner's half is the run.
+    assert_eq!(rank(my_old, Some(same)).await, below + 1);
+    // Without naming the run, the partner's half counts (what put pre-ranks a place too low).
+    assert_eq!(rank(my_old, None).await, below + 2);
+    // The run's own rank: only `other` is ahead either way.
+    assert_eq!(rank(partner_new, Some(same)).await, below + 1);
+    // A faster run the partner set before (with someone else) still counts.
+    run("test-rank-partner", other + 500).await;
+    assert_eq!(rank(my_old, Some(same)).await, below + 2);
+    cleanup().await;
+}
+
 #[actix_web::test]
 async fn test_db_top_coop_runs_wait_for_both_demos() {
     use crate::controllers::submissions::settle_coop_proof;

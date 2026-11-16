@@ -215,6 +215,9 @@ const FASTER_PLAYERS: &str = r#"
       AND cl.verified AND NOT cl.banned AND NOT u.banned
       AND cl.profile_number <> $4 AND cl.profile_number <> $5
       AND ($6::timestamp IS NULL OR cl.timestamp <= $6)
+      -- Not the partner's half of the co-op run being ranked ($7 partner, $8 its time):
+      -- that half is the run itself, not one ahead of it.
+      AND ($7::text IS NULL OR NOT (cl.profile_number = $7 AND cl.score = $8))
       -- A co-op run counts once both halves are verified and neither half nor player is banned
       -- (as on the co-op map page).
       AND NOT EXISTS (
@@ -236,6 +239,9 @@ const FASTER_RUNS: &str = r#"
           AND cl.verified AND NOT cl.banned AND NOT u.banned
           AND cl.profile_number <> $4 AND cl.profile_number <> $5
           AND ($6::timestamp IS NULL OR cl.timestamp <= $6)
+          -- Not the partner's half of the co-op run being ranked ($7 partner, $8 its time):
+          -- that half is the run itself, not one ahead of it.
+          AND ($7::text IS NULL OR NOT (cl.profile_number = $7 AND cl.score = $8))
           -- A co-op run counts once both halves are verified and neither half nor player is banned
           -- (as on the co-op map page).
           AND NOT EXISTS (
@@ -253,13 +259,29 @@ fn faster_query() -> &'static str {
 }
 
 /// Rank a time would have on a map: 1 + players whose best is faster, the same ranking the
-/// boards use.
-async fn rank_for(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, map: &BoardMap, profile_number: &str, score: i32) -> Result<i32, sqlx::Error> {
-    rank_at(&mut **tx, &map.steam_id, map.default_cat_id.unwrap_or_default(), profile_number, score, None).await
+/// boards use. `run` is the co-op run being ranked (see [rank_at]).
+async fn rank_for(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    map: &BoardMap,
+    profile_number: &str,
+    score: i32,
+    run: Option<SameRun<'_>>,
+) -> Result<i32, sqlx::Error> {
+    rank_at(&mut **tx, &map.steam_id, map.default_cat_id.unwrap_or_default(), profile_number, score, None, run).await
+}
+
+/// The co-op run a rank is worked out for: the partner and the run's time. The partner's half of
+/// it isn't counted as a run ahead: the halves are saved one at a time, and the half saved first
+/// would otherwise push the other player's rank before the run down a place.
+#[derive(Debug, Clone, Copy)]
+pub struct SameRun<'a> {
+    pub partner: &'a str,
+    pub score: i32,
 }
 
 /// Rank a player's time had on a map at `at` (now when None), as the boards rank: 1 + the players
-/// (or, with co-op ranked by run, the co-op runs) whose best by then was faster.
+/// (or, with co-op ranked by run, the co-op runs) whose best by then was faster. For a co-op run,
+/// `run` names it so its partner's half isn't counted as ahead of it.
 pub async fn rank_at<'e, E: sqlx::PgExecutor<'e>>(
     executor: E,
     map_id: &str,
@@ -267,6 +289,7 @@ pub async fn rank_at<'e, E: sqlx::PgExecutor<'e>>(
     profile_number: &str,
     score: i32,
     at: Option<chrono::NaiveDateTime>,
+    run: Option<SameRun<'_>>,
 ) -> Result<i32, sqlx::Error> {
     let faster: i64 = sqlx::query_scalar(faster_query())
         .bind(map_id)
@@ -275,6 +298,8 @@ pub async fn rank_at<'e, E: sqlx::PgExecutor<'e>>(
         .bind(profile_number)
         .bind(FILLER)
         .bind(at)
+        .bind(run.map(|r| r.partner))
+        .bind(run.map(|r| r.score))
         .fetch_one(executor)
         .await?;
     Ok(faster as i32 + 1)
@@ -282,7 +307,7 @@ pub async fn rank_at<'e, E: sqlx::PgExecutor<'e>>(
 
 /// Whether a new run without a demo would be pending: it would rank within [PROOF_RANK].
 pub async fn needs_proof(pool: &PgPool, map_id: &str, category_id: i32, profile_number: &str, score: i32) -> Result<bool, sqlx::Error> {
-    Ok(rank_at(pool, map_id, category_id, profile_number, score, None).await? <= PROOF_RANK)
+    Ok(rank_at(pool, map_id, category_id, profile_number, score, None, None).await? <= PROOF_RANK)
 }
 
 /// A run a demo is being added to.
@@ -532,11 +557,12 @@ pub async fn insert_run(pool: &PgPool, run: NewRun<'_>) -> Result<Result<Recorde
     };
     let category = board.default_cat_id.unwrap_or_default();
     let run = NewRun { map: &board, ..run };
+    let same_run = run.partner.map(|partner| SameRun { partner, score: run.score });
     let pre_rank = match previous {
-        Some((_, pb)) => Some(rank_for(&mut tx, run.map, run.profile_number, pb).await?),
+        Some((_, pb)) => Some(rank_for(&mut tx, run.map, run.profile_number, pb, same_run).await?),
         None => None,
     };
-    let post_rank = rank_for(&mut tx, run.map, run.profile_number, run.score).await?;
+    let post_rank = rank_for(&mut tx, run.map, run.profile_number, run.score, same_run).await?;
     let id: i64 = sqlx::query_scalar(
         r#"
             INSERT INTO changelog (timestamp, profile_number, score, map_id, banned, youtube_id, previous_id,

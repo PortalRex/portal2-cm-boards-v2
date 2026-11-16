@@ -1004,9 +1004,19 @@ async fn rank_coop_run(
     .bind(when)
     .fetch_one(&mut **tx)
     .await?;
-    let post = submissions::rank_at(&mut **tx, &map.steam_id, cat, profile, score, when).await?;
+    // The partner the run is paired with, so their half of it isn't counted as a run ahead.
+    let partner: Option<String> = sqlx::query_scalar(
+        "SELECT CASE WHEN cb.p_id1 = $2 THEN cb.p_id2 ELSE cb.p_id1 END FROM changelog AS cl JOIN coop_bundled AS cb ON cb.id = cl.coop_id WHERE cl.id = $1",
+    )
+    .bind(id)
+    .bind(profile)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    let run = partner.as_deref().map(|partner| submissions::SameRun { partner, score });
+    let post = submissions::rank_at(&mut **tx, &map.steam_id, cat, profile, score, when, run).await?;
     let pre = match previous {
-        Some(p) => Some(submissions::rank_at(&mut **tx, &map.steam_id, cat, profile, p, when).await?),
+        Some(p) => Some(submissions::rank_at(&mut **tx, &map.steam_id, cat, profile, p, when, run).await?),
         None => None,
     };
     let (pre, post) = (kept_rank(pre, old.0), kept_rank(Some(post), old.1));

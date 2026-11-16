@@ -1,7 +1,9 @@
 -- Re-ranks every co-op run in the changelog the way the boards rank them (RANKS.COOP = run, the
 -- default): each co-op run takes one place, not one per player as on the old boards, whose ranks
--- the old-board import and sync copied in. Run once; the old-board sync and submissions rank new
--- co-op runs this way already.
+-- the old-board import and sync copied in. The old-board sync and submissions rank new co-op runs
+-- this way already. Run again after 2026-11-15: until then a run's partner's half counted as a
+-- run ahead of it, so one half of most co-op runs (both, in this script) had a pre_rank one too
+-- low; a dry run shows how many.
 --
 -- Each run gets the ranks it had when it was set, as the server's rank query (submissions.rs
 -- FASTER_RUNS) gives them: post_rank = 1 + the co-op runs faster than it by then (each other
@@ -40,15 +42,16 @@ CREATE INDEX ON coop_entries (profile_number, map_id, category_id, score);
 ANALYZE coop_entries;
 
 -- The co-op runs faster than `p_score` by `p_at`, not counting `p_player` (or the placeholder
--- partner). (Arguments named like columns would lose to them, hence the p_.)
+-- partner) or the run being ranked (`p_run`: its partner's half is that run, not one ahead of it).
+-- (Arguments named like columns would lose to them, hence the p_.)
 -- FASTER_RUNS itself. Slow (it sorts every faster entry), so only for the few undated runs.
-CREATE FUNCTION pg_temp.faster_runs(p_map text, p_cat int, p_score int, p_player text, p_at timestamp) RETURNS bigint
+CREATE FUNCTION pg_temp.faster_runs(p_map text, p_cat int, p_score int, p_player text, p_at timestamp, p_run text) RETURNS bigint
 LANGUAGE sql STABLE AS $$
     SELECT COUNT(DISTINCT pb.run_key) FROM (
         SELECT DISTINCT ON (o.profile_number) o.run_key
         FROM coop_entries AS o
         WHERE o.map_id = p_map AND o.category_id = p_cat AND o.score < p_score AND o.counts
-          AND o.profile_number <> p_player AND o.profile_number <> 'N/A'
+          AND o.profile_number <> p_player AND o.profile_number <> 'N/A' AND o.run_key <> p_run
           AND (p_at IS NULL OR o.timestamp <= p_at)
         ORDER BY o.profile_number, o.score, o.timestamp, o.id
     ) AS pb
@@ -69,24 +72,25 @@ WHERE o.counts AND o.profile_number <> 'N/A' AND o.timestamp IS NOT NULL;
 CREATE INDEX ON bests (map_id, category_id, score);
 ANALYZE bests;
 
-CREATE FUNCTION pg_temp.faster_runs_at(p_map text, p_cat int, p_score int, p_player text, p_at timestamp) RETURNS bigint
+CREATE FUNCTION pg_temp.faster_runs_at(p_map text, p_cat int, p_score int, p_player text, p_at timestamp, p_run text) RETURNS bigint
 LANGUAGE sql STABLE AS $$
     SELECT COUNT(DISTINCT b.run_key) FROM bests AS b
     WHERE b.map_id = p_map AND b.category_id = p_cat AND b.score < p_score AND b.profile_number <> p_player
+      AND b.run_key <> p_run
       AND b.from_ts <= p_at AND (b.to_ts IS NULL OR p_at < b.to_ts)
 $$;
 
-CREATE FUNCTION pg_temp.rank_at(p_map text, p_cat int, p_score int, p_player text, p_at timestamp) RETURNS int
+CREATE FUNCTION pg_temp.rank_at(p_map text, p_cat int, p_score int, p_player text, p_at timestamp, p_run text) RETURNS int
 LANGUAGE sql STABLE AS $$
-    SELECT (1 + CASE WHEN p_at IS NULL THEN pg_temp.faster_runs(p_map, p_cat, p_score, p_player, p_at)
-                     ELSE pg_temp.faster_runs_at(p_map, p_cat, p_score, p_player, p_at) END)::int
+    SELECT (1 + CASE WHEN p_at IS NULL THEN pg_temp.faster_runs(p_map, p_cat, p_score, p_player, p_at, p_run)
+                     ELSE pg_temp.faster_runs_at(p_map, p_cat, p_score, p_player, p_at, p_run) END)::int
 $$;
 
 CREATE TEMP TABLE counted ON COMMIT DROP AS
 SELECT r.id, r.post_rank AS old_post, r.pre_rank AS old_pre,
-       pg_temp.rank_at(r.map_id, r.category_id, r.score, r.profile_number, r.timestamp) AS counted_post,
+       pg_temp.rank_at(r.map_id, r.category_id, r.score, r.profile_number, r.timestamp, r.run_key) AS counted_post,
        CASE WHEN prev.score IS NOT NULL
-            THEN pg_temp.rank_at(r.map_id, r.category_id, prev.score, r.profile_number, r.timestamp)
+            THEN pg_temp.rank_at(r.map_id, r.category_id, prev.score, r.profile_number, r.timestamp, r.run_key)
        END AS counted_pre
 FROM coop_entries AS r
     -- The player's best before this run (what it improved on), as the sync works it out.
