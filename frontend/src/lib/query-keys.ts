@@ -52,7 +52,7 @@ export const queryKeys = {
 
   siteStats: (game: string) => ['stats', 'site', game] as const,
   wrStats: (game: string) => ['stats', 'wr', game] as const,
-  countryStats: (board: string) => ['countries', board] as const,
+  countryStats: (game: string, board: string) => ['countries', game, board] as const,
   compareSide: (profileNumber: string, game: string) => ['compare', profileNumber, game] as const,
   userSearch: (q: string) => ['user-search', q] as const,
   donators: () => ['donators'] as const,

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 /// Chapter `game_mode`s (and chapter, for `chapter-<id>`) that make up each aggregated board.
 /// `overall`, `chapter-<id>`, or a chapter `game_mode` (board key).
-fn scope_for(board: &str) -> Option<(Option<&str>, Option<i32>)> {
+pub(crate) fn scope_for(board: &str) -> Option<(Option<&str>, Option<i32>)> {
     if board == "overall" {
         return Some((None, None));
     }

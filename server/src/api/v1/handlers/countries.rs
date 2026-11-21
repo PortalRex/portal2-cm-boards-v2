@@ -150,21 +150,32 @@ struct CountryStats {
 
 #[derive(Deserialize)]
 pub struct CountriesQuery {
-    /// "overall" (default), "sp" or "coop" (Portal 2).
+    /// The game (default 1, Portal 2).
+    pub game_id: Option<i32>,
+    /// "overall" (default) or a chapter `game_mode` of the game: "sp" / "coop" for Portal 2,
+    /// "story" / "advanced" for Portal Stories: Mel.
     pub board: Option<String>,
 }
 
-/// **GET** Per-country stats from a Portal 2 points board (overall by default): how many players
-/// each country has on it, their points together, and its best players. Countries with the most
-/// players first.
+/// **GET** Per-country stats from a game's points board (Portal 2's overall by default): how many
+/// players each country has on it, their points together, and its best players. Countries with the
+/// most players first.
+///
+/// ## Example endpoints
+/// - `/api/v1/countries/stats?board=sp`
+/// - `/api/v1/countries/stats?game_id=2&board=story`
 #[get("/countries/stats")]
 async fn countries_stats(pool: web::Data<PgPool>, points_cache: web::Data<PointsCache>, query: web::Query<CountriesQuery>) -> Result<impl Responder> {
-    let (key, scope) = match query.board.as_deref() {
-        Some("sp") => ("sp", Scope::Modes(&["sp"])),
-        Some("coop") => ("coop", Scope::Modes(&["coop"])),
-        _ => ("overall", Scope::All),
+    let game_id = query.game_id.unwrap_or(1);
+    let key = query.board.as_deref().unwrap_or("overall");
+    // The game's boards as the aggregated pages have them (a chapter's board isn't one of these).
+    let mode = match super::game_boards::scope_for(key) {
+        Some((mode, None)) => mode,
+        _ => return Ok(HttpResponse::NotFound().body("Unknown board.")),
     };
-    let board = points_cache.board(pool.get_ref(), 1, key, scope).await?;
+    let modes = [mode.unwrap_or("")];
+    let scope = if mode.is_some() { Scope::Modes(&modes) } else { Scope::All };
+    let board = points_cache.board(pool.get_ref(), game_id, key, scope).await?;
     let mut by_country: HashMap<i32, CountryStats> = HashMap::new();
     // The board is in points order, so each country's first players are its best.
     for (profile_number, p) in board.points.iter() {
@@ -178,5 +189,5 @@ async fn countries_stats(pool: web::Data<PgPool>, points_cache: web::Data<Points
     }
     let mut out: Vec<CountryStats> = by_country.into_values().collect();
     out.sort_by(|a, b| b.players.cmp(&a.players).then(b.points.partial_cmp(&a.points).unwrap_or(std::cmp::Ordering::Equal)));
-    Ok(web::Json(out))
+    Ok(HttpResponse::Ok().json(out))
 }

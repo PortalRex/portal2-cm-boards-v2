@@ -493,8 +493,10 @@ any other server would let whoever runs it log everyone who sees the player. Any
 Players set their own country (`PUT /user/country`, or `POST /user/country/steam` to take it from their public Steam
 profile); staff can set anyone's (`PUT /admin/users/{steam_id}/country`, in the audit log). The points boards carry
 each player's `country_id`, profiles get `country_place` (rank among players of the same country), the aggregate
-boards can be filtered by country (`?country=us`), and `GET /countries/stats?board=overall|sp|coop` lists each
-country's player count, points together and best players for the Countries page.
+boards can be filtered by country (`?country=us`), and `GET /countries/stats?game_id=&board=` lists each
+country's player count, points together and best players for the Countries page. `board` is `overall` (default) or
+one of the game's modes (`sp` / `coop` for Portal 2, `story` / `advanced` for Mel, `game_id=2`); `game_id` defaults
+to Portal 2 (until 2026-11-21 it was always Portal 2, so Mel's Countries tab showed Portal 2's).
 
 ### Estimated dates for undated runs
 

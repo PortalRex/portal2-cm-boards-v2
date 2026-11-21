@@ -8,12 +8,15 @@ import { API } from '@/testing/mocks/handlers'
 import { server } from '@/testing/mocks/server'
 import { renderRoute } from '@/testing/test-utils'
 
+/** Serves the countries; records each request's board (and game, when not Portal 2). */
 function serveCountries() {
   const boards: string[] = []
   server.use(
     http.get(`${API}/countries/stats`, ({ request }) => {
-      const board = new URL(request.url).searchParams.get('board') ?? ''
-      boards.push(board)
+      const params = new URL(request.url).searchParams
+      const board = params.get('board') ?? ''
+      const game = params.get('game_id')
+      boards.push(game ? `${game}:${board}` : board)
       return HttpResponse.json(board === 'coop' ? [] : countries)
     }),
   )
@@ -49,5 +52,24 @@ describe('Countries', () => {
     expect(screen.getByText(/No one has set a country yet/)).toBeInTheDocument()
     await waitFor(() => expect(boards).toEqual(['overall', 'coop']))
     expect(router.state.location.search).toEqual({})
+  })
+
+  it("shows the picked game's countries, boards and leaderboards", async () => {
+    const boards = serveCountries()
+    await renderRoute('/stats/countries?game=mel')
+    const table = await screen.findByRole('table', { name: 'Countries' })
+    const first = countryById(countries[0]!.country_id)!
+    expect(
+      within(table)
+        .getAllByRole('link')
+        .some((a) => a.getAttribute('href') === `/leaderboard/mel/overall?country=${first.code}`),
+    ).toBe(true)
+    // Mel's own boards: no Portal 2 singleplayer / co-op.
+    const tabs = screen.getAllByRole('radio').map((r) => r.textContent)
+    expect(tabs[0]).toBe('Overall')
+    expect(tabs).toHaveLength(3)
+    expect(screen.queryByRole('radio', { name: 'Cooperative' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getAllByRole('radio')[1]!)
+    await waitFor(() => expect(boards).toEqual(['2:overall', '2:story']))
   })
 })
